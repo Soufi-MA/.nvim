@@ -62,7 +62,7 @@ return {
 		local diff = {
 			"diff",
 			colored = true,
-			symbols = { added = " ", modified = " ", removed = " " },
+			symbols = { added = " ", modified = " ", removed = " " },
 		}
 
 		local root_markers = {
@@ -114,10 +114,28 @@ return {
 
 		local project_name = {
 			get_project_name,
-			icon = { " ", color = function() return { fg = colors.primary } end },
+			icon = {
+				" ",
+				color = function()
+					return { fg = colors.primary }
+				end,
+			},
 		}
 
-		local branch = { "branch", icon = { "", color = function() return { fg = colors.primary } end }, "|" }
+		local branch = { "branch", icon = {
+			"",
+			color = function()
+				return { fg = colors.primary }
+			end,
+		}, "|" }
+
+		-- Inside tmux, vim-tpipeline shows the statusline in the tmux bar,
+		-- so hide Neovim's own one
+		local function hide_native_statusline()
+			if vim.env.TMUX then
+				vim.o.laststatus = 0
+			end
+		end
 
 		local opts = {
 			icons_enabled = true,
@@ -134,13 +152,16 @@ return {
 					{
 						lazy_status.updates,
 						cond = lazy_status.has_updates,
-						color = function() return { fg = colors.tertiary } end,
+						color = function()
+							return { fg = colors.tertiary }
+						end,
 					},
 					{ "filetype" },
 				},
 			},
 		}
 		lualine.setup(opts)
+		hide_native_statusline()
 
 		-- Reload when Noctalia regenerates the colors file (watch the dir: writes may be atomic renames).
 		local timer = vim.uv.new_timer()
@@ -149,6 +170,7 @@ return {
 			colors = load_colors()
 			opts.options.theme = build_theme(colors)
 			lualine.setup(opts)
+			hide_native_statusline()
 		end
 		if watcher then
 			watcher:start(vim.fs.dirname(colors_path), {}, function(_, fname)
