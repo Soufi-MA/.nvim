@@ -83,6 +83,65 @@ return {
 		local image = require("image")
 		local previewers = require("telescope.previewers")
 
+		-- Konsole implements the kitty graphics protocol, but image.nvim's defaults break
+		-- there: it sends images as file paths (t=f), which Konsole rejects, and it writes
+		-- straight to the terminal, where its escape sequences get interleaved with
+		-- Neovim's own redraws (base64 shows up as text, deletes get lost).
+		-- Route kitty graphics through Neovim's UI output instead, with inline data (t=d).
+		local kitty_helpers = require("image/backends/kitty/helpers")
+		local kitty_codes = require("image/backends/kitty/codes")
+		local image_utils = require("image/utils")
+
+		local function control(config)
+			local parts = {}
+			for k, v in pairs(config) do
+				local key = kitty_codes.control.keys[k]
+				if key and v ~= nil then
+					if type(v) == "number" then
+						v = string.format("%d", v)
+					end
+					parts[#parts + 1] = key .. "=" .. v
+				end
+			end
+			return table.concat(parts, ",")
+		end
+
+		local function send(seq)
+			if image_utils.tmux.is_tmux then
+				seq = image_utils.tmux.escape(seq)
+			end
+			vim.api.nvim_ui_send(seq)
+		end
+
+		kitty_helpers.write_graphics = function(config, data)
+			config.tty = nil
+			if not data then
+				send("\27_G" .. control(config) .. "\27\\")
+				return
+			end
+			-- image.nvim always passes a file path; send its contents inline
+			config.transmit_medium = "d"
+			local f = assert(io.open(data, "rb"))
+			data = f:read("*a")
+			f:close()
+			local b64 = vim.base64.encode(data)
+			local out, size = {}, 4096
+			for i = 1, #b64, size do
+				local more = (i + size <= #b64) and 1 or 0
+				local ctrl = i == 1 and (control(config) .. ",m=" .. more) or ("m=" .. more)
+				out[#out + 1] = "\27_G" .. ctrl .. ";" .. b64:sub(i, i + size - 1) .. "\27\\"
+			end
+			send(table.concat(out))
+		end
+
+		kitty_helpers.write_graphics_at = function(config, x, y)
+			if image_utils.tmux.is_tmux then
+				local pane = image_utils.tmux.get_pane_position()
+				x, y = x + pane.left, y + pane.top
+			end
+			send("\27[s\27[" .. y .. ";" .. x .. "H\27_G" .. control(config) .. "\27\\\27[u")
+		end
+
 		-- Image.nvim setup
 		image.setup({
 			backend = "kitty",
@@ -94,7 +153,7 @@ return {
 			max_width = 100,
 			max_height = 12,
 			max_height_window_percentage = 85, -- leave room for the dimensions label
-			max_width_window_percentage = math.huge,
+			max_width_window_percentage = 100,
 			window_overlap_clear_enabled = true,
 			window_overlap_clear_ft_ignore = { "cmp_menu", "cmp_docs", "" },
 		})
@@ -134,6 +193,8 @@ return {
 		end
 
 		local current_img = nil
+		local preview_win = nil
+		local generation = 0 -- bumps on every preview, so stale deferred renders bail out
 		local dim_win = nil
 		local dim_buf = nil
 
@@ -162,6 +223,9 @@ return {
 			filepath = vim.fn.expand(filepath)
 
 			clear_image()
+			preview_win = opts.winid
+			generation = generation + 1
+			local this_generation = generation
 
 			if not is_image(filepath) then
 				previewers.buffer_previewer_maker(filepath, bufnr, opts)
@@ -169,7 +233,11 @@ return {
 			end
 
 			vim.defer_fn(function()
-				if not vim.api.nvim_win_is_valid(opts.winid) or not vim.api.nvim_buf_is_valid(bufnr) then
+				if
+					this_generation ~= generation
+					or not vim.api.nvim_win_is_valid(opts.winid)
+					or not vim.api.nvim_buf_is_valid(bufnr)
+				then
 					return
 				end
 
@@ -184,6 +252,12 @@ return {
 
 				if not (ok and img) then
 					previewers.buffer_previewer_maker(filepath, bufnr, opts)
+					return
+				end
+				if this_generation ~= generation then
+					pcall(function()
+						img:clear()
+					end)
 					return
 				end
 
@@ -223,15 +297,15 @@ return {
 
 		require("telescope.config").values.buffer_previewer_maker = buffer_previewer_maker
 
-		-- Cleanup when preview closes
-		vim.api.nvim_create_autocmd("User", {
-			pattern = "TelescopePreviewerClosed",
-			callback = clear_image,
-		})
-
-		vim.api.nvim_create_autocmd("BufLeave", {
-			pattern = "Telescope*",
-			callback = clear_image,
+		-- Cleanup when the preview window closes (Telescope has no "previewer closed"
+		-- event, and its buffers aren't named Telescope*, so watch the window itself).
+		vim.api.nvim_create_autocmd("WinClosed", {
+			callback = function(args)
+				if preview_win and tonumber(args.match) == preview_win then
+					preview_win = nil
+					clear_image()
+				end
+			end,
 		})
 	end,
 }
