@@ -122,12 +122,26 @@ return {
 			},
 		}
 
-		local branch = { "branch", icon = {
-			"",
-			color = function()
-				return { fg = colors.primary }
+		local branch =
+			{ "branch", icon = {
+				"",
+				color = function()
+					return { fg = colors.primary }
+				end,
+			}, "|" }
+
+		-- WakaTime's "today" time. Defining it here (with the marker key vim-wakatime
+		-- looks for) stops vim-wakatime from calling lualine.setup() on its own.
+		local wakatime = {
+			function()
+				return require("wakatime").statusline()
 			end,
-		}, "|" }
+			cond = function()
+				local ok, w = pcall(require, "wakatime")
+				return ok and w.statusline() ~= ""
+			end,
+			__wakatime_statusline = true,
+		}
 
 		-- Inside tmux, vim-tpipeline shows the statusline in the tmux bar,
 		-- so hide Neovim's own one
@@ -136,6 +150,22 @@ return {
 				vim.o.laststatus = 0
 			end
 		end
+
+		-- Every lualine.setup() call turns Neovim's statusline back on (laststatus=3),
+		-- including calls made by other plugins such as vim-wakatime. Wrap setup so the
+		-- bar is hidden again after every call, no matter who makes it.
+		local original_setup = lualine.setup
+		lualine.setup = function(...)
+			original_setup(...)
+			hide_native_statusline()
+		end
+
+		-- Hide it once more after startup has finished loading everything.
+		vim.api.nvim_create_autocmd("User", {
+			pattern = "VeryLazy",
+			once = true,
+			callback = hide_native_statusline,
+		})
 
 		local opts = {
 			icons_enabled = true,
@@ -149,6 +179,7 @@ return {
 				lualine_b = { branch },
 				lualine_c = { diff, project_name, filename },
 				lualine_x = {
+					wakatime,
 					{
 						lazy_status.updates,
 						cond = lazy_status.has_updates,
@@ -161,7 +192,6 @@ return {
 			},
 		}
 		lualine.setup(opts)
-		hide_native_statusline()
 
 		-- Reload when Noctalia regenerates the colors file (watch the dir: writes may be atomic renames).
 		local timer = vim.uv.new_timer()
@@ -170,7 +200,6 @@ return {
 			colors = load_colors()
 			opts.options.theme = build_theme(colors)
 			lualine.setup(opts)
-			hide_native_statusline()
 		end
 		if watcher then
 			watcher:start(vim.fs.dirname(colors_path), {}, function(_, fname)
